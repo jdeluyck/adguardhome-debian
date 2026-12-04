@@ -69,10 +69,14 @@ jobs:
       - name: Sync old repo
         if: steps.version_check.outputs.new_version
         run: |
+          umask 077
+          trap 'rm -f private_key known_hosts' EXIT
           echo "${{ secrets.SSH_PRIVATE_KEY }}" > private_key
-          chmod 600 private_key
-          rsync -avz --mkpath --delete  -e "ssh -i private_key -o StrictHostKeyChecking=no -p ${{ secrets.SSH_PORT }}" ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:${{ secrets.REMOTE_PATH }}/ ${GITHUB_WORKSPACE}/${REPO_DIR}/
-          rm private_key
+          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > known_hosts
+          ssh_cmd="ssh -4 -i private_key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -p ${{ secrets.SSH_PORT }}"
+          # the key may only rsync inside the package repo, so paths are relative to it
+          # (see upload_key in the ansible repo's hosting.yml)
+          rsync -avz --mkpath --delete -e "$ssh_cmd" ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:./ ${GITHUB_WORKSPACE}/${REPO_DIR}/
 
       - name: Build new package
         if: steps.version_check.outputs.new_version
@@ -122,6 +126,17 @@ jobs:
           gpg -a --yes --output ${GITHUB_WORKSPACE}/${REPO_DIR}/${DIST_DIR}/Release.gpg --local-user ${{ secrets.GPG_ID }} --detach-sign ${GITHUB_WORKSPACE}/${REPO_DIR}/${DIST_DIR}/Release
           gpg -a --yes --clearsign --output ${GITHUB_WORKSPACE}/${REPO_DIR}/${DIST_DIR}/InRelease --local-user ${{ secrets.GPG_ID }} --detach-sign ${GITHUB_WORKSPACE}/${REPO_DIR}/${DIST_DIR}/Release
 
+      - name: Sync deb repo
+        if: steps.version_check.outputs.new_version
+        run: |
+          umask 077
+          trap 'rm -f private_key known_hosts' EXIT
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > private_key
+          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > known_hosts
+          ssh_cmd="ssh -4 -i private_key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -p ${{ secrets.SSH_PORT }}"
+          rsync -avz --mkpath --delete -e "$ssh_cmd" ${GITHUB_WORKSPACE}/${REPO_DIR}/ ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:./
+
+      # only after the upload worked, so that a failed one is tried again
       - name: Update version file
         if: steps.version_check.outputs.new_version
         run: |
@@ -132,12 +147,3 @@ jobs:
           git add LATEST_PACKAGED_VERSION
           git commit -m "Bump AdGuardHome version to ${{ steps.version_check.outputs.new_version }}"
           git push
-
-      - name: Sync deb repo
-        if: steps.version_check.outputs.new_version
-        run: |
-         echo "${{ secrets.SSH_PRIVATE_KEY }}" > private_key
-         chmod 600 private_key
-         rsync -avz --mkpath --delete -e "ssh -i private_key -o StrictHostKeyChecking=no -p ${{ secrets.SSH_PORT }}" ${GITHUB_WORKSPACE}/${REPO_DIR}/ ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:${{ secrets.REMOTE_PATH }}/
-         rm private_key
-
